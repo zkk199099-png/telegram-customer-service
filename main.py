@@ -4,92 +4,134 @@ from flask import Flask, request, jsonify
 
 app = Flask(__name__)
 
+# 环境变量
 TOKEN = os.environ["BOT_TOKEN"]
 ADMIN_ID = int(os.environ["ADMIN_ID"])
 
-API = f"https://api.telegram.org/bot{TOKEN}"
+API = f"https://api.telegram.org/bot{TOKEN}/"
 
-# 管理员收到的消息ID对应客户ID
+# 管理员收到的消息ID -> 客户Chat ID
 message_map = {}
 
 
+# Telegram API请求
 def telegram(method, data):
-    response = requests.post(
-        f"{API}/{method}",
-        json=data,
-        timeout=30
-    )
-    response.raise_for_status()
-    return response.json()
+    try:
+        response = requests.post(
+            API + method,
+            json=data,
+            timeout=30
+        )
+
+        result = response.json()
+
+        if not result.get("ok"):
+            print("Telegram API Error:", result)
+
+        return result
+
+    except Exception as e:
+        print("Request Error:", str(e))
+        return {"ok": False, "description": str(e)}
 
 
+# 网站健康检查
 @app.route("/", methods=["GET"])
 def home():
-    return "Bot is running!"
+    return "Telegram Customer Service Bot is running!"
 
 
+# Telegram Webhook
 @app.route("/telegram", methods=["POST"])
 def webhook():
-    update = request.get_json(force=True)
-    message = update.get("message")
 
-    if not message:
-        return jsonify(ok=True)
+    try:
+        update = request.get_json(force=True)
 
-    chat_id = message["chat"]["id"]
-    message_id = message["message_id"]
+        message = update.get("message")
 
-    # 管理员回复客户
-    if chat_id == ADMIN_ID:
+        if not message:
+            return jsonify({"ok": True})
 
-        reply = message.get("reply_to_message")
+        chat_id = message["chat"]["id"]
+        message_id = message["message_id"]
 
-        if reply:
-            customer_id = message_map.get(reply["message_id"])
+        user = message.get("from", {})
+        user_id = user.get("id")
 
-            if customer_id:
-                telegram("copyMessage", {
-                    "chat_id": customer_id,
-                    "from_chat_id": ADMIN_ID,
-                    "message_id": message_id
-                })
+        # =========================
+        # 管理员回复客户
+        # =========================
 
-        return jsonify(ok=True)
+        if user_id == ADMIN_ID:
 
-    # 客户所有消息直接转发给管理员
-    result = telegram("copyMessage", {
-        "chat_id": ADMIN_ID,
-        "from_chat_id": chat_id,
-        "message_id": message_id
-    })
+            reply = message.get("reply_to_message")
 
-    if result.get("ok"):
-        admin_message_id = result["result"]["message_id"]
-        message_map[admin_message_id] = chat_id
+            if not reply:
+                print("管理员发送了非回复消息")
+                return jsonify({"ok": True})
 
-    return jsonify(ok=True)
+            replied_message_id = reply["message_id"]
+
+            customer_id = message_map.get(
+                replied_message_id
+            )
+
+            if not customer_id:
+                print(
+                    "找不到客户ID，管理员消息ID:",
+                    replied_message_id
+                )
+                return jsonify({"ok": True})
+
+            result = telegram("copyMessage", {
+                "chat_id": customer_id,
+                "from_chat_id": chat_id,
+                "message_id": message_id
+            })
+
+            if result.get("ok"):
+                print("管理员回复客户成功:", customer_id)
+            else:
+                print("管理员回复客户失败:", result)
+
+            return jsonify({"ok": True})
+
+        # =========================
+        # 客户发送消息给管理员
+        # =========================
+
+        result = telegram("copyMessage", {
+            "chat_id": ADMIN_ID,
+            "from_chat_id": chat_id,
+            "message_id": message_id
+        })
+
+        if result.get("ok"):
+
+            admin_message_id = result["result"]["message_id"]
+
+            message_map[admin_message_id] = chat_id
+
+            print("客户消息转发成功:", chat_id)
+
+        else:
+            print("客户消息转发失败:", result)
+
+        return jsonify({"ok": True})
+
+    except Exception as e:
+
+        print("Webhook Error:", str(e))
+
+        return jsonify({"ok": True})
 
 
 if __name__ == "__main__":
-    import threading
-    import time
 
-    def setup_webhook():
-        time.sleep(3)
-
-        url = os.environ.get("RENDER_EXTERNAL_URL")
-
-        if url:
-            telegram("setWebhook", {
-                "url": url + "/telegram"
-            })
-
-    threading.Thread(
-        target=setup_webhook,
-        daemon=True
-    ).start()
+    port = int(os.environ.get("PORT", 10000))
 
     app.run(
         host="0.0.0.0",
-        port=int(os.environ.get("PORT", 10000))
+        port=port
     )
